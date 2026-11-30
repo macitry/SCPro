@@ -1648,6 +1648,9 @@ def main() -> int:
         QMessageBox.warning(None, "SCPro", "已经有一个 SCPro 实例在运行。")
         return 0
     app.setApplicationName("SCPro")
+    # 让窗口的 app_id / WM_CLASS 能对上 scpro.desktop，任务栏才不会认成别的程序
+    if hasattr(app, "setDesktopFileName"):
+        app.setDesktopFileName("scpro")
     app.setQuitOnLastWindowClosed(False)
     window = MainWindow()
     window.startup_configs = created_configs

@@ -9,3 +9,4 @@ Terminal=false
 Categories=Development;Utility;
 Keywords=deploy;rsync;ssh;robot;ros2;
 StartupNotify=true
+StartupWMClass=SCPro

@@ -19,14 +19,17 @@ AUTOSTART_FILE="${HOME}/.config/autostart/scpro.desktop"
 DESKTOP_FILE="${APPS_DIR}/scpro.desktop"
 LAUNCHER="${HOME}/.local/bin/scpro"
 
-# 旧名字（Px Deploy v2）留下的启动器/菜单项，安装时顺手清掉，避免菜单里出现两份
-LEGACY_AUTOSTART="${HOME}/.config/autostart/px-deploy-v2.desktop"
-LEGACY_DESKTOP="${APPS_DIR}/px-deploy-v2.desktop"
-LEGACY_LAUNCHER="${HOME}/.local/bin/px-deploy-v2"
-LEGACY_ICON="${ICONS_DIR}/px-deploy-v2.svg"
-
+# 旧名字留下的启动器/菜单项，安装时顺手清掉，避免菜单里出现两份。
+# 注意：px-deploy.desktop 里写着 StartupWMClass=main.py，会把本程序的窗口抢过去，
+# 任务栏于是显示成「Px Deploy」的图标，必须一起删掉。
 cleanup_legacy() {
-    rm -f "$LEGACY_AUTOSTART" "$LEGACY_DESKTOP" "$LEGACY_LAUNCHER" "$LEGACY_ICON"
+    local name
+    for name in px-deploy-v2 px-deploy; do
+        rm -f "${HOME}/.config/autostart/${name}.desktop" \
+              "${APPS_DIR}/${name}.desktop" \
+              "${HOME}/.local/bin/${name}" \
+              "${ICONS_DIR}/${name}.svg"
+    done
 }
 
 write_launcher() {
@@ -49,6 +52,7 @@ write_desktop() {
         echo "Comment=VS Code 风格的机器人部署工具"
         echo "Exec=${LAUNCHER}"
         echo "Icon=scpro"
+        echo "StartupWMClass=SCPro"
         echo "Terminal=false"
         echo "Categories=Development;Utility;"
         [[ "$autostart" == "yes" ]] && echo "X-GNOME-Autostart-enabled=true"
@@ -58,7 +62,7 @@ write_desktop() {
 
 case "${1:-}" in
     --uninstall)
-        rm -f "$DESKTOP_FILE" "$AUTOSTART_FILE" "$LAUNCHER"
+        rm -f "$DESKTOP_FILE" "$AUTOSTART_FILE" "$LAUNCHER" "${ICONS_DIR}/scpro.svg"
         cleanup_legacy
         echo "[INFO] 已卸载 SCPro"
         exit 0
@@ -86,5 +90,7 @@ esac
 mkdir -p "$ICONS_DIR"
 install -m 644 "$ICON_SRC" "${ICONS_DIR}/scpro.svg"
 chmod +x "$APP_PY"
+command -v gtk-update-icon-cache >/dev/null \
+    && gtk-update-icon-cache -f -t "${HOME}/.local/share/icons/hicolor" 2>/dev/null || true
 command -v update-desktop-database >/dev/null && update-desktop-database "$APPS_DIR" 2>/dev/null || true
 echo "[INFO] 运行: ${LAUNCHER}"
