@@ -34,6 +34,7 @@ const I18N = {
     "remote.title": "远端目录", "remote.refresh": "刷新", "remote.close": "关闭",
     "remote.hint": "点 ✎ 重命名；只做浏览和改名，不会改动其他内容",
     "remote.loading": "读取中…", "remote.empty": "空目录",
+    "remote.up": "上一层",
     "remote.rename": "重命名", "remote.renamed": "已重命名",
     "remote.rename_failed": "重命名失败",
     "ws.detail.remote_tree": "浏览远端",
@@ -149,6 +150,7 @@ const I18N = {
     "remote.title": "Remote folder", "remote.refresh": "Refresh", "remote.close": "Close",
     "remote.hint": "Click ✎ to rename; browsing and renaming only",
     "remote.loading": "Loading…", "remote.empty": "Empty folder",
+    "remote.up": "Up one level",
     "remote.rename": "Rename", "remote.renamed": "Renamed",
     "remote.rename_failed": "Rename failed",
     "ws.detail.remote_tree": "Browse remote",
@@ -917,6 +919,7 @@ function openRemote(projectId) {
   remote.editing = "";
   document.getElementById("remote-project").textContent = project.id;
   document.getElementById("remote-path").textContent = remote.root;
+  updateRemoteUp();
   const node = document.getElementById("remote");
   node.classList.remove("hidden");
   node.setAttribute("aria-hidden", "false");
@@ -929,6 +932,30 @@ function closeRemote() {
   const node = document.getElementById("remote");
   node.classList.add("hidden");
   node.setAttribute("aria-hidden", "true");
+}
+
+function parentPath(path) {
+  const clean = path.replace(/\/+$/, "");
+  if (!clean) return "/";
+  const index = clean.lastIndexOf("/");
+  return index <= 0 ? "/" : clean.slice(0, index);
+}
+
+function updateRemoteUp() {
+  document.getElementById("remote-up").disabled = remote.root === "/";
+}
+
+function remoteUp() {
+  if (!remote.open) return;
+  const parent = parentPath(remote.root);
+  if (parent === remote.root) return;
+  remote.root = parent;
+  remote.nodes.clear();
+  remote.expanded.clear();
+  remote.editing = "";
+  document.getElementById("remote-path").textContent = remote.root;
+  updateRemoteUp();
+  loadRemoteDir(remote.root);
 }
 
 function loadRemoteDir(path) {
@@ -1724,6 +1751,7 @@ function bind() {
   document.getElementById("lib-mask").onclick = closeLibrary;
   document.getElementById("remote-mask").onclick = closeRemote;
   document.getElementById("remote-close").onclick = closeRemote;
+  document.getElementById("remote-up").onclick = remoteUp;
   document.getElementById("remote-refresh").onclick = () => {
     if (!remote.open) return;
     remote.nodes.clear();
