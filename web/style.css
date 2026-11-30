@@ -586,7 +586,11 @@ input:focus, select:focus { border-color: var(--accent); }
   width: 14px; flex: 0 0 14px; text-align: center;
   color: var(--muted); cursor: pointer;
 }
-.remote-row .ico { color: var(--muted); font-size: 11px; }
+.remote-row .ico {
+  width: 16px; height: 16px; flex: 0 0 16px;
+  font-size: 14px; line-height: 16px; text-align: center;
+  color: var(--muted);
+}
 .remote-row .name { overflow: hidden; text-overflow: ellipsis; }
 .remote-row .size { margin-left: auto; color: var(--muted); font-size: 11px; }
 .remote-row .rename { opacity: 0; height: 20px; }

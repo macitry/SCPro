@@ -1432,7 +1432,8 @@ class MainWindow(QMainWindow):
     def _on_load(self, ok: bool) -> None:
         if ok:
             self.bridge._js("window.scproTheme",
-                            {"colors": self.theme["colors"], "dark": self.theme["dark"]})
+                            {"colors": self.theme["colors"], "dark": self.theme["dark"],
+                             "icons": self.theme.get("icons", {})})
             self.bridge.push_plugins()
             self.bridge._js("window.scproUi",
                             {"panel_h": self.bridge.app_settings.get("panel_h", 228),
@@ -1593,7 +1594,8 @@ class MainWindow(QMainWindow):
             central.setStyleSheet("#windowBody { background:%s; }" % colors["bg"])
         self.page.setBackgroundColor(QColor(colors["bg"]))
         self.bridge._js("window.scproTheme",
-                        {"colors": colors, "dark": self.theme["dark"]})
+                        {"colors": colors, "dark": self.theme["dark"],
+                         "icons": self.theme.get("icons", {})})
         self.bridge.log("[INFO] 已重新加载 VS Code 主题: %s" % self.theme["name"])
 
     def closeEvent(self, event) -> None:

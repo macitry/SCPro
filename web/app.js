@@ -336,7 +336,10 @@ window.scproState = function (payload) {
   render();
 };
 
+const themeIcons = { folder: "", folderOpen: "", file: "" };
+
 window.scproTheme = function (payload) {
+  Object.assign(themeIcons, payload.icons || {});
   const root = document.documentElement;
   root.dataset.theme = payload.dark ? "dark" : "light";
   Object.entries(payload.colors || {}).forEach(([key, value]) => {
@@ -934,6 +937,23 @@ function closeRemote() {
   node.setAttribute("aria-hidden", "true");
 }
 
+function remoteIcon(entry, expanded) {
+  const src = entry.dir
+    ? (expanded ? (themeIcons.folderOpen || themeIcons.folder) : themeIcons.folder)
+    : themeIcons.file;
+  if (src) {
+    const img = document.createElement("img");
+    img.className = "ico";
+    img.src = src;
+    img.alt = "";
+    return img;
+  }
+  const name = entry.dir
+    ? (expanded ? "folder-opened" : "folder")
+    : (entry.link ? "file-symlink-file" : "file");
+  return el("span", "ico codicon codicon-" + name);
+}
+
 function parentPath(path) {
   const clean = path.replace(/\/+$/, "");
   if (!clean) return "/";
@@ -1005,7 +1025,7 @@ function renderRemoteLevel(box, path, depth) {
       };
     }
     row.appendChild(exp);
-    row.appendChild(el("span", "ico", entry.dir ? "▣" : entry.link ? "↪" : "▢"));
+    row.appendChild(remoteIcon(entry, remote.expanded.has(full)));
 
     if (remote.editing === full) {
       const input = document.createElement("input");
