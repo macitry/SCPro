@@ -1638,7 +1638,11 @@ def main() -> int:
                 print("  [OK]    %-24s %s" % (project["id"], project["remote"]))
         return 0
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-    app = QApplication(sys.argv)
+    # WM_CLASS 的实例名取自 argv[0] 的文件名。GNOME 先拿实例名去匹配各
+    # .desktop 的 StartupWMClass，而本机另一个 Python 应用（px-collision-studio）
+    # 正好写着 StartupWMClass=main.py，会把本窗口抢过去。这里把 argv[0]
+    # 固定成 scpro，实例名和类名就都唯一了。
+    app = QApplication(["scpro"] + sys.argv[1:])
     lock_path = backend.core.LOCK_FILE
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     _INSTANCE_LOCK = open(lock_path, "w")
@@ -1647,7 +1651,7 @@ def main() -> int:
     except OSError:
         QMessageBox.warning(None, "SCPro", "已经有一个 SCPro 实例在运行。")
         return 0
-    app.setApplicationName("SCPro")
+    app.setApplicationName("scpro")
     # 让窗口的 app_id / WM_CLASS 能对上 scpro.desktop，任务栏才不会认成别的程序
     if hasattr(app, "setDesktopFileName"):
         app.setDesktopFileName("scpro")

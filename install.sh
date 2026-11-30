@@ -52,7 +52,7 @@ write_desktop() {
         echo "Comment=VS Code 风格的机器人部署工具"
         echo "Exec=${LAUNCHER}"
         echo "Icon=scpro"
-        echo "StartupWMClass=SCPro"
+        echo "StartupWMClass=scpro"
         echo "Terminal=false"
         echo "Categories=Development;Utility;"
         [[ "$autostart" == "yes" ]] && echo "X-GNOME-Autostart-enabled=true"
