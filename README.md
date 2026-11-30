@@ -58,6 +58,8 @@ ritual for every board. SCPro turns that into: **pick a host, tick projects, upl
   left, a detail pane on the right showing local source, remote path, matched host rule
   and excludes — twice as many projects fit on screen as in the old layout
 - Wildcard target rules per project, with a hit preview in the editor
+- Remote browser: opens at the project's remote directory, expands subdirectories
+  on demand, refreshes, and renames files or folders in place
 - HTML project editor: local source picker, remote directory name, ordered host rules,
   exclude profiles and a lazily expanded exclusion tree
 - Drag to reorder the workspace; the selection and active project are remembered across

@@ -104,6 +104,24 @@
     </aside>
   </div>
 
+  <div id="remote" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-mask" id="remote-mask"></div>
+    <aside class="drawer-panel remote-panel" role="dialog" aria-modal="true">
+      <header class="drawer-head">
+        <span class="drawer-title" data-i18n="remote.title">远端目录</span>
+        <span id="remote-project" class="remote-project"></span>
+        <div class="flex1"></div>
+        <button id="remote-refresh" class="icon" data-i18n-title="remote.refresh" title="刷新">⟳</button>
+        <button id="remote-close" class="icon" data-i18n-title="remote.close" title="关闭">✕</button>
+      </header>
+      <div class="remote-path" id="remote-path"></div>
+      <div class="remote-tree" id="remote-tree"></div>
+      <footer class="drawer-foot">
+        <span class="muted" data-i18n="remote.hint">点 ✎ 重命名；只做浏览和改名，不会改动其他内容</span>
+      </footer>
+    </aside>
+  </div>
+
   <section class="panel" id="panel" aria-hidden="false">
     <div id="panel-resizer" class="panel-resizer"></div>
     <div class="panel-head">

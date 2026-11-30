@@ -31,6 +31,12 @@ const I18N = {
   zh: {
     "app.title": "SCPro",
     "tab.hosts": "Hosts", "tab.settings": "设置",
+    "remote.title": "远端目录", "remote.refresh": "刷新", "remote.close": "关闭",
+    "remote.hint": "点 ✎ 重命名；只做浏览和改名，不会改动其他内容",
+    "remote.loading": "读取中…", "remote.empty": "空目录",
+    "remote.rename": "重命名", "remote.renamed": "已重命名",
+    "remote.rename_failed": "重命名失败",
+    "ws.detail.remote_tree": "浏览远端",
     "hosts.header": "HOSTS", "hosts.search": "搜索 Host…", "hosts.settings": "Host 设置",
     "hosts.refresh": "从 ~/.ssh/config 刷新", "hosts.title": "Host 设置",
     "hosts.ignore": "忽略名单（每行一个通配模式，如 *-host）",
@@ -140,6 +146,12 @@ const I18N = {
   en: {
     "app.title": "SCPro",
     "tab.hosts": "Hosts", "tab.settings": "Settings",
+    "remote.title": "Remote folder", "remote.refresh": "Refresh", "remote.close": "Close",
+    "remote.hint": "Click ✎ to rename; browsing and renaming only",
+    "remote.loading": "Loading…", "remote.empty": "Empty folder",
+    "remote.rename": "Rename", "remote.renamed": "Renamed",
+    "remote.rename_failed": "Rename failed",
+    "ws.detail.remote_tree": "Browse remote",
     "hosts.header": "HOSTS", "hosts.search": "Search hosts…", "hosts.settings": "Host settings",
     "hosts.refresh": "Sync from ~/.ssh/config", "hosts.title": "Host settings",
     "hosts.ignore": "Ignore list (one glob per line, e.g. *-host)",
@@ -757,6 +769,10 @@ function renderDetail() {
   remove.disabled = state.running;
   remove.onclick = () => removeFromWorkspace(project.id);
   actions.appendChild(upload);
+  const browse = el("button", "btn", t("ws.detail.remote_tree"));
+  browse.disabled = state.running || !projectUsable(project);
+  browse.onclick = () => openRemote(project.id);
+  actions.appendChild(browse);
   actions.appendChild(edit);
   actions.appendChild(remove);
   body.appendChild(actions);
@@ -864,6 +880,185 @@ function updateLibraryFooter() {
   add.textContent = t("lib.add_selected", count);
   add.disabled = count === 0;
 }
+
+/* ---------------- 远端目录浏览 ---------------- */
+const remote = {
+  open: false,
+  project: "",
+  root: "",
+  nodes: new Map(),      // path -> {loading, entries, error}
+  expanded: new Set(),
+  editing: "",           // 正在重命名的完整路径
+  pending: new Map(),    // 请求 id -> 目录
+  seq: 0,
+};
+
+function formatSize(bytes) {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  return (index === 0 ? value : value.toFixed(1)) + " " + units[index];
+}
+
+function openRemote(projectId) {
+  const project = state.projects.find(item => item.id === projectId);
+  if (!project || !project.remote) return;
+  remote.open = true;
+  remote.project = project.id;
+  remote.root = project.remote.replace(/\/+$/, "") || "/";
+  remote.nodes.clear();
+  remote.expanded.clear();
+  remote.pending.clear();
+  remote.editing = "";
+  document.getElementById("remote-project").textContent = project.id;
+  document.getElementById("remote-path").textContent = remote.root;
+  const node = document.getElementById("remote");
+  node.classList.remove("hidden");
+  node.setAttribute("aria-hidden", "false");
+  loadRemoteDir(remote.root);
+}
+
+function closeRemote() {
+  remote.open = false;
+  remote.editing = "";
+  const node = document.getElementById("remote");
+  node.classList.add("hidden");
+  node.setAttribute("aria-hidden", "true");
+}
+
+function loadRemoteDir(path) {
+  remote.nodes.set(path, {loading: true, entries: [], error: ""});
+  renderRemoteTree();
+  const req = "r" + (++remote.seq);
+  remote.pending.set(req, path);
+  send("remote-list", {req, path});
+}
+
+function renderRemoteTree() {
+  const box = document.getElementById("remote-tree");
+  box.innerHTML = "";
+  if (!remote.open) return;
+  renderRemoteLevel(box, remote.root, 0);
+}
+
+function renderRemoteLevel(box, path, depth) {
+  const node = remote.nodes.get(path);
+  if (!node || node.loading) {
+    box.appendChild(el("div", "tree-empty", t("remote.loading")));
+    return;
+  }
+  if (node.error) {
+    box.appendChild(el("div", "tree-empty tree-error", node.error));
+    return;
+  }
+  if (!node.entries.length) {
+    box.appendChild(el("div", "tree-empty", t("remote.empty")));
+    return;
+  }
+  node.entries.forEach(entry => {
+    const full = path.replace(/\/+$/, "") + "/" + entry.name;
+    const row = el("div", "remote-row");
+    row.style.paddingLeft = (10 + depth * 16) + "px";
+    const exp = el("span", "exp",
+      entry.dir ? (remote.expanded.has(full) ? "▾" : "▸") : "");
+    if (entry.dir) {
+      exp.onclick = () => {
+        if (remote.expanded.has(full)) {
+          remote.expanded.delete(full);
+        } else {
+          remote.expanded.add(full);
+          if (!remote.nodes.has(full)) loadRemoteDir(full);
+        }
+        renderRemoteTree();
+      };
+    }
+    row.appendChild(exp);
+    row.appendChild(el("span", "ico", entry.dir ? "▣" : entry.link ? "↪" : "▢"));
+
+    if (remote.editing === full) {
+      const input = document.createElement("input");
+      input.className = "remote-input";
+      input.value = entry.name;
+      input.onkeydown = event => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          commitRemoteRename(path, entry.name, input.value.trim());
+        } else if (event.key === "Escape") {
+          event.stopPropagation();
+          remote.editing = "";
+          renderRemoteTree();
+        }
+      };
+      input.onblur = () => {
+        if (remote.editing === full) {
+          remote.editing = "";
+          renderRemoteTree();
+        }
+      };
+      row.appendChild(input);
+      box.appendChild(row);
+      setTimeout(() => { input.focus(); input.select(); }, 0);
+      return;
+    }
+
+    row.appendChild(el("span", "name", entry.name + (entry.dir ? "/" : "")));
+    row.appendChild(el("span", "size", entry.dir ? "" : formatSize(entry.size)));
+    const rename = el("button", "icon rename", "✎");
+    rename.title = t("remote.rename");
+    rename.onclick = event => {
+      event.stopPropagation();
+      remote.editing = full;
+      renderRemoteTree();
+    };
+    row.appendChild(rename);
+    box.appendChild(row);
+
+    if (entry.dir && remote.expanded.has(full)) {
+      renderRemoteLevel(box, full, depth + 1);
+    }
+  });
+}
+
+function commitRemoteRename(dir, from, to) {
+  if (!to || to === from) {
+    remote.editing = "";
+    renderRemoteTree();
+    return;
+  }
+  const req = "n" + (++remote.seq);
+  remote.pending.set(req, dir);
+  send("remote-rename", {req, path: dir, from, to});
+}
+
+window.scproRemoteTree = function (payload) {
+  if (!remote.open) return;
+  remote.pending.delete(payload.req);
+  remote.nodes.set(payload.path, {
+    loading: false,
+    entries: payload.entries || [],
+    error: payload.error || "",
+  });
+  renderRemoteTree();
+};
+
+window.scproRemoteRename = function (payload) {
+  const dir = remote.pending.get(payload.req);
+  remote.pending.delete(payload.req);
+  remote.editing = "";
+  if (!payload.ok) {
+    window.scproToast(payload.error || t("remote.rename_failed"));
+    renderRemoteTree();
+    return;
+  }
+  window.scproToast(t("remote.renamed"));
+  if (dir) loadRemoteDir(dir);
+  else renderRemoteTree();
+};
 
 function openLibrary() {
   library.open = true;
@@ -1527,6 +1722,14 @@ function bind() {
   document.getElementById("btn-open-library").onclick = openLibrary;
   document.getElementById("lib-close").onclick = closeLibrary;
   document.getElementById("lib-mask").onclick = closeLibrary;
+  document.getElementById("remote-mask").onclick = closeRemote;
+  document.getElementById("remote-close").onclick = closeRemote;
+  document.getElementById("remote-refresh").onclick = () => {
+    if (!remote.open) return;
+    remote.nodes.clear();
+    remote.expanded.clear();
+    loadRemoteDir(remote.root);
+  };
   document.getElementById("lib-search").oninput = event => {
     library.query = event.target.value;
     renderLibrary();
@@ -1544,7 +1747,10 @@ function bind() {
     render();
   };
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && library.open) {
+    if (event.key === "Escape" && remote.open) {
+      closeRemote();
+      event.preventDefault();
+    } else if (event.key === "Escape" && library.open) {
       closeLibrary();
       event.preventDefault();
     }

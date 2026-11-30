@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -206,6 +207,51 @@ class TitleBar(QWidget):
         super().mouseDoubleClickEvent(event)
 
 
+REMOTE_LIST_FORMAT = r"%y\t%s\t%T@\t%f\n"
+
+
+def parse_remote_listing(ok: bool, stdout: str, stderr: str):
+    """把 ``find -printf`` 的输出解析成目录项列表。
+
+    远端只跑一条只读的 find，解析放在本地做，方便单独测试。
+    """
+    if not ok:
+        return [], (stderr.strip() or "读取远端目录失败")
+    entries = []
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t", 3)
+        if len(parts) != 4:
+            continue
+        kind, size, mtime, name = parts
+        if name in ("", ".", ".."):
+            continue
+        try:
+            size_value = int(size)
+        except ValueError:
+            size_value = 0
+        try:
+            mtime_value = int(float(mtime))
+        except ValueError:
+            mtime_value = 0
+        entries.append({
+            "name": name,
+            "dir": kind == "d",
+            "link": kind == "l",
+            "size": size_value,
+            "mtime": mtime_value,
+        })
+    entries.sort(key=lambda item: (not item["dir"], item["name"].lower()))
+    return entries, ""
+
+
+def valid_remote_component(name: str) -> bool:
+    """重命名只接受单层名字，避免把文件挪到别的目录去。"""
+    return bool(name) and name not in (".", "..") \
+        and not any(ch in name for ch in ("/", "\0", "\n", "\r"))
+
+
 class Bridge:
     """处理前端命令，并把结果/日志推回页面"""
 
@@ -214,6 +260,7 @@ class Bridge:
         self.queue: list[str] = []
         self.proc: QProcess | None = None
         self.test_proc: QProcess | None = None
+        self.remote_procs: set = set()
         self.total = 0
         self.done = 0
         self.current = ""
@@ -354,6 +401,10 @@ class Bridge:
             QTimer.singleShot(0, lambda c=current: self._choose_dir(c))
         elif command == "save-project":
             self._save_project(payload)
+        elif command == "remote-list":
+            self._remote_list(payload)
+        elif command == "remote-rename":
+            self._remote_rename(payload)
 
     def _set_host(self, alias: str) -> None:
         if not alias:
@@ -755,6 +806,104 @@ class Bridge:
             entries, error = self._read_dir(path)
             payload["tree"] = {"path": path, "entries": entries, "error": error}
         self._js("window.scproDirChosen", payload)
+
+    # ---- 远端目录浏览 ----
+    def _remote_argv(self, remote_cmd: str):
+        """按当前 Host 组装一条 ssh 命令，返回 (program, args, env) 或错误。"""
+        state = backend.snapshot()
+        alias = state.get("current_host", "")
+        info = next((h for h in state.get("hosts", []) if h["alias"] == alias), None)
+        if not info:
+            return None, "当前没有可选 Host"
+        secret_key = backend.host_secret_key(alias)
+        secret = str(backend.core.read_secrets().get(secret_key) or "")
+        auth = (["-o", "NumberOfPasswordPrompts=1"] if secret
+                else ["-o", "BatchMode=yes"])
+        args = (["-p", str(info["port"]), "-o", "ConnectTimeout=8",
+                 "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR"]
+                + auth
+                + ["%s@%s" % (info["user"], info["host"]), remote_cmd])
+        env = QProcessEnvironment.systemEnvironment()
+        if secret and shutil.which("sshpass"):
+            env.insert("SSHPASS", secret)
+            return ("sshpass", ["-e", "ssh"] + args, env), ""
+        return ("ssh", args, env), ""
+
+    def _run_remote(self, remote_cmd: str, callback) -> None:
+        """在后台跑一条 ssh 命令，结束后回调 callback(ok, stdout, stderr)。"""
+        built, error = self._remote_argv(remote_cmd)
+        if error:
+            callback(False, "", error)
+            return
+        program, args, env = built
+        proc = QProcess(self.window_ref)
+        proc.setProcessEnvironment(env)
+        self.remote_procs.add(proc)
+        out: list[bytes] = []
+        err: list[bytes] = []
+        proc.readyReadStandardOutput.connect(
+            lambda p=proc: out.append(bytes(p.readAllStandardOutput())))
+        proc.readyReadStandardError.connect(
+            lambda p=proc: err.append(bytes(p.readAllStandardError())))
+
+        def done(code, _status):
+            self.remote_procs.discard(proc)
+            proc.deleteLater()
+            callback(code == 0,
+                     b"".join(out).decode("utf-8", "replace"),
+                     b"".join(err).decode("utf-8", "replace"))
+
+        proc.finished.connect(done)
+        proc.start(program, args)
+
+    def _remote_list(self, payload: dict) -> None:
+        path = str(payload.get("path", "")).strip()
+        req = str(payload.get("req", ""))
+        if not path.startswith("/") or any(ch in path for ch in ("\0", "\n", "\r")):
+            self._js("window.scproRemoteTree",
+                     {"req": req, "path": path, "entries": [], "error": "路径必须是绝对路径"})
+            return
+        remote_cmd = "find %s -mindepth 1 -maxdepth 1 -printf %s" % (
+            shlex.quote(path), shlex.quote(REMOTE_LIST_FORMAT))
+
+        def done(ok, stdout, stderr):
+            entries, error = parse_remote_listing(ok, stdout, stderr)
+            self._js("window.scproRemoteTree", {
+                "req": req, "path": path, "entries": entries, "error": error,
+            })
+
+        self._run_remote(remote_cmd, done)
+
+    def _remote_rename(self, payload: dict) -> None:
+        req = str(payload.get("req", ""))
+        path = str(payload.get("path", "")).strip()
+        old_name = str(payload.get("from", ""))
+        new_name = str(payload.get("to", "")).strip()
+
+        def fail(message: str) -> None:
+            self._js("window.scproRemoteRename",
+                     {"req": req, "ok": False, "error": message})
+
+        if not path.startswith("/"):
+            fail("路径必须是绝对路径")
+            return
+        if not valid_remote_component(old_name) or not valid_remote_component(new_name):
+            fail("文件名不能包含 / 或换行，也不能是 . 和 ..")
+            return
+        if old_name == new_name:
+            fail("新名字和原来一样")
+            return
+        remote_cmd = "cd %s && mv -- %s %s" % (
+            shlex.quote(path), shlex.quote(old_name), shlex.quote(new_name))
+        self.log("[INFO] 远端重命名: %s/%s -> %s" % (path, old_name, new_name))
+
+        def done(ok, _stdout, stderr):
+            self._js("window.scproRemoteRename", {
+                "req": req, "ok": ok,
+                "error": "" if ok else (stderr.strip() or "重命名失败"),
+            })
+
+        self._run_remote(remote_cmd, done)
 
     def _save_project(self, payload: dict) -> None:
         core = backend.core
