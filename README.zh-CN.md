@@ -44,6 +44,9 @@ SCPro 把它变成：**选 Host、勾项目、上传**。
 **Host 与项目**
 
 - Host 列表从 `~/.ssh/config` 同步，支持忽略名单、端口覆盖、在线/离线状态
+- 顶部实时显示当前 Host 的 **ping 延迟**（优先 ICMP，被防火墙挡掉时自动回退到
+  TCP 握手），绿 / 黄 / 红三档；点一下标签立刻重测。间隔与开关见
+  `settings.json` 的 `ping_interval_ms`（默认 3000）和 `ping_enabled`
 - 侧栏可直接新增 / 删除 Host，改动写入 `~/.ssh/config`（自动备份 `.bak`）并同步项目副本
 - 项目库用卡片网格展示全部项目，支持搜索与「已在工作台 / 有错误 / 无规则」筛选
 - 工作台只放常用项目：左侧 32px 紧凑列表，右侧详情展示本地源码、远端路径、
@@ -103,6 +106,14 @@ Python 用 `context.ui(event, data)` 推事件回面板；宿主还会推送 `th
 和 `/proc/meminfo`，把同名多进程（比如飞书 3 个进程）合并成一行；点「清理」会往目标 cgroup 的
 `memory.reclaim` 写值回收页缓存（失败时回退到 `pkexec` / `sudo -n`），「整机清理缓存」执行
 `sync` + `drop_caches`。注意：回收页缓存不会释放应用堆内存，Electron 应用要重启才会真正降下来。
+
+![文件传输插件](docs/plugin-transfer.png)
+
+内置的 **file-transfer** 左边是本地目录、右边是当前 Host 的目录（走 `ssh` + `find` 实时读取），
+在任意一栏勾选条目，点「→ 上传」或「← 下载」，目标就是对面那一栏当前所在的路径。传输用 `rsync`
+（保留时间戳和权限、单文件也带进度），双向都不限文件类型。认证直接复用部署那套：`~/.ssh/config`
+里的 Host 加 `deploy_secrets.yaml` 里的密码（走 `sshpass`），没存密码就用密钥；远端只要装了
+`rsync` 即可。
 
 ## 快速开始
 

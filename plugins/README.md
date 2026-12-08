@@ -120,6 +120,27 @@ window.addEventListener("message", event => {
   直接写失败时依次尝试 `pkexec`（弹一次授权框）和 `sudo -n`。
 - 整机清理：`sync` + `drop_caches`，需要 root。
 - 刷新间隔 1/3/5/10 秒可选，配置存在 `plugin-data/mem-monitor/settings.json`。
+
+## 内置插件：文件传输（file-transfer）
+
+本地与当前 Host 的双栏文件管理器，命令与事件一览：
+
+| 方向 | 名称 |
+| --- | --- |
+| 前端 → 插件 | `activate`、`refresh`、`local-list {path}`、`remote-list {path}`、`upload {sources, dest}`、`download {sources, dest}`、`cancel` |
+| 插件 → 前端 | `init`、`local`、`remote`、`progress {percent, text}`、`done {ok, direction, error, count}` |
+
+几个实现上的点：
+
+- 远端目录用一条命令拿全：`cd -- <path> && pwd && find . -mindepth 1 -maxdepth 1 -printf ...`，
+  第一行是规范化后的绝对路径，省掉一次往返；`~` 用 `"$HOME"` 传递，避免引号吃掉波浪号展开。
+- 传输交给 `rsync -rltp -s --info=progress2`：`-s` 让远端路径不经 shell 二次解释（带空格的目录
+  也没问题），`--info=progress2` 的整体百分比按 `\r` 分帧解析后推给面板。
+- 认证和主程序的连接测试共用一套参数（`ConnectTimeout=8`、`StrictHostKeyChecking=accept-new`、
+  `BatchMode=yes`），有密码时前置 `sshpass -e`；远端只要求有 `rsync`。
+- 所有进程都挂在插件对象下，面板关掉不会取消正在跑的传输，退出时统一 `kill`。
+- 纯函数（命令拼装、列表/进度解析）在 `transfer_core.py`，不依赖 Qt，可以单独测。
+
 - 口径说明：缓存卡片是 `/proc/meminfo` 的 `Cached + Buffers`（含 tmpfs、映射页、内核页）；
   表格里的「可回收」是各 cgroup `file - shmem - file_mapped - file_dirty`，只算能主动回收的
   干净页。两者本来就不相等：差值主要是 tmpfs、仍在映射的库文件、块设备 Buffers 和内核页。

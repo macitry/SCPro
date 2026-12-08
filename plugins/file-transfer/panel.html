@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>文件传输</title>
+<link rel="stylesheet" href="../../web/assets/codicon.css">
+<style>
+  :root {
+    --bg: #fdf6e3; --panel: #eee8d5; --border: #ddd6c1; --subtle: #ebe4d0;
+    --text: #000000; --muted: #59564f; --accent: #b49471; --hover: #dfca88;
+    --input-bg: #ddd6c1; --input-fg: #000000; --danger: #dc322f; --ok: #2e7d32;
+    --sel: #dfca88;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text); overflow: hidden;
+    font: 13px/1.45 "Segoe UI", "Ubuntu", "Noto Sans CJK SC", sans-serif;
+    display: flex; flex-direction: column;
+  }
+  .app { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+
+  .head {
+    display: flex; align-items: center; gap: 8px; padding: 8px 14px;
+    border-bottom: 1px solid var(--subtle); font-size: 12px;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .dot.off { background: var(--muted); }
+  .host { font-weight: 600; }
+  .badge {
+    font-size: 10.5px; color: var(--muted); border: 1px solid var(--border);
+    border-radius: 3px; padding: 0 5px;
+  }
+  .spacer { flex: 1; }
+
+  button {
+    font: inherit; color: var(--text); background: var(--panel);
+    border: 1px solid var(--border); border-radius: 4px; padding: 3px 10px;
+    cursor: pointer;
+  }
+  button:hover { background: var(--hover); }
+  button:disabled { opacity: .4; cursor: default; }
+  button:disabled:hover { background: var(--panel); }
+  button.primary { color: #ffffff; background: var(--accent); border-color: var(--accent); }
+  button.primary:disabled { color: var(--text); }
+  button.danger { color: var(--danger); border-color: var(--danger); background: transparent; }
+  button.mini { padding: 1px 7px; font-size: 12px; }
+
+  .panes { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 10px 14px; min-height: 0; }
+  .pane { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); overflow: hidden; }
+  .pane-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  .pane-name { font-size: 11px; color: var(--muted); letter-spacing: .5px; white-space: nowrap; }
+  .path {
+    flex: 1; min-width: 0; font: inherit; font-size: 11.5px; color: var(--text);
+    background: var(--input-bg); border: 1px solid transparent; border-radius: 3px;
+    padding: 2px 6px; font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+  }
+  .path:focus { outline: none; border-color: var(--accent); }
+  .all { display: flex; align-items: center; gap: 3px; font-size: 10.5px; color: var(--muted); cursor: pointer; }
+  .all input { margin: 0; }
+
+  .list { flex: 1; overflow: auto; min-height: 0; }
+  .row {
+    display: flex; align-items: center; gap: 6px; height: 26px;
+    padding: 0 8px; cursor: default; white-space: nowrap;
+  }
+  .row:hover { background: var(--hover); }
+  .row .cb { margin: 0; flex: 0 0 auto; }
+  .row .ico { flex: 0 0 16px; font-size: 14px; color: var(--muted); }
+  .row .name { overflow: hidden; text-overflow: ellipsis; }
+  .row .time { margin-left: auto; color: var(--muted); font-size: 11px; }
+  .row .size { color: var(--muted); font-size: 11px; min-width: 62px; text-align: right; }
+  .empty { padding: 14px; color: var(--muted); font-size: 12px; }
+  .empty.error { color: var(--danger); }
+
+  .foot { border-top: 1px solid var(--subtle); padding: 8px 14px 10px; display: flex; flex-direction: column; gap: 7px; }
+  .toolbar { display: flex; align-items: center; gap: 8px; }
+  .sel { font-size: 11.5px; color: var(--muted); }
+  .bar { flex: 1; height: 6px; background: var(--input-bg); border-radius: 3px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s ease; }
+  .status { display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--muted); }
+  .status .txt { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .confirm {
+    display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+    border: 1px solid var(--accent); border-radius: 5px; background: var(--bg);
+    font-size: 12px;
+  }
+  .confirm.hidden { display: none; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 74px; transform: translateX(-50%);
+    max-width: 80%; padding: 6px 14px; border-radius: 5px; font-size: 12px;
+    background: var(--text); color: var(--bg); opacity: 0;
+    transition: opacity .18s ease; pointer-events: none;
+  }
+  .toast.show { opacity: .92; }
+  .toast.err { background: var(--danger); color: #fff; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="head">
+    <span class="dot" id="host-dot"></span>
+    <span class="host" id="host-label">—</span>
+    <span class="badge" id="host-auth"></span>
+    <span class="spacer"></span>
+    <button id="btn-refresh" title="重新读取当前 Host">刷新</button>
+  </header>
+
+  <div class="panes">
+    <section class="pane">
+      <div class="pane-head">
+        <span class="pane-name" id="local-title">本地</span>
+        <button class="mini" id="local-up" title="上一层">↑</button>
+        <input class="path" id="local-path" spellcheck="false" autocomplete="off">
+        <label class="all"><input type="checkbox" id="local-all">全选</label>
+      </div>
+      <div class="list" id="local-list"></div>
+    </section>
+
+    <section class="pane">
+      <div class="pane-head">
+        <span class="pane-name" id="remote-title">远端</span>
+        <button class="mini" id="remote-up" title="上一层">↑</button>
+        <input class="path" id="remote-path" spellcheck="false" autocomplete="off">
+        <label class="all"><input type="checkbox" id="remote-all">全选</label>
+      </div>
+      <div class="list" id="remote-list"></div>
+    </section>
+  </div>
+
+  <footer class="foot">
+    <div class="confirm hidden" id="confirm">
+      <span id="confirm-text"></span>
+      <span class="spacer"></span>
+      <button class="primary" id="confirm-ok">确认</button>
+      <button id="confirm-cancel">取消</button>
+    </div>
+    <div class="toolbar">
+      <span class="sel" id="sel-info"></span>
+      <span class="spacer"></span>
+      <button id="btn-upload" disabled>→ 上传</button>
+      <button id="btn-download" disabled>← 下载</button>
+      <button class="danger" id="btn-cancel" disabled>取消</button>
+    </div>
+    <div class="status">
+      <div class="bar"><i id="bar"></i></div>
+      <span class="txt" id="status"></span>
+    </div>
+  </footer>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const PLUGIN_ID = "file-transfer";
+
+const TEXT = {
+  zh: {
+    local: "本地", remote: "远端", all: "全选", refresh: "刷新",
+    ready: "就绪", loading: "读取中…", empty: "空目录",
+    sel: "已选 本地 {a} / 远端 {b}",
+    up: "→ 上传 {n} 项到 {dest}？", down: "← 下载 {n} 项到 {dest}？",
+    confirm: "确认", cancel: "取消",
+    uploading: "上传中", downloading: "下载中",
+    up_done: "已上传 {n} 项", down_done: "已下载 {n} 项",
+    up_fail: "上传失败", down_fail: "下载失败", canceled: "已取消",
+    nohost: "当前没有可选 Host", badpath: "路径必须是绝对路径",
+    password: "密码认证", key: "密钥认证",
+  },
+  en: {
+    local: "Local", remote: "Remote", all: "All", refresh: "Refresh",
+    ready: "Ready", loading: "Loading…", empty: "Empty folder",
+    sel: "Selected local {a} / remote {b}",
+    up: "Upload {n} item(s) to {dest}?", down: "Download {n} item(s) to {dest}?",
+    confirm: "Confirm", cancel: "Cancel",
+    uploading: "Uploading", downloading: "Downloading",
+    up_done: "Uploaded {n} item(s)", down_done: "Downloaded {n} item(s)",
+    up_fail: "Upload failed", down_fail: "Download failed", canceled: "Canceled",
+    nohost: "No host selected", badpath: "Destination must be an absolute path",
+    password: "password auth", key: "key auth",
+  },
+};
+
+const st = {
+  lang: "zh",
+  host: null,
+  local: {path: "", parent: "", entries: [], error: ""},
+  remote: {path: "", parent: "", entries: [], error: ""},
+  sel: {local: new Set(), remote: new Set()},
+  busy: false,
+  pending: null,
+};
+
+const $ = id => document.getElementById(id);
+const t = (key, vars) => {
+  let text = (TEXT[st.lang] || TEXT.zh)[key] || key;
+  Object.entries(vars || {}).forEach(([name, value]) => {
+    text = text.split("{" + name + "}").join(String(value));
+  });
+  return text;
+};
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function post(action, data) {
+  parent.postMessage({__scpro: true, plugin: PLUGIN_ID, action, data: data || {}}, "*");
+}
+
+/* ---------------- 主题 ---------------- */
+const COLOR_MAP = {
+  bg: "--bg", panel: "--panel", border: "--border", subtle_border: "--subtle",
+  text: "--text", muted: "--muted", accent: "--accent", hover: "--hover",
+  input_bg: "--input-bg", input_fg: "--input-fg", danger: "--danger",
+  ok: "--ok", selection: "--sel",
+};
+
+function applyTheme(data) {
+  const colors = (data && data.colors) || {};
+  Object.entries(COLOR_MAP).forEach(([key, cssVar]) => {
+    if (colors[key]) document.documentElement.style.setProperty(cssVar, colors[key]);
+  });
+  if (data && data.lang) st.lang = data.lang;
+  document.documentElement.dataset.theme = data && data.dark ? "dark" : "light";
+  syncLabels();
+}
+
+function syncLabels() {
+  $("local-title").textContent = t("local");
+  $("remote-title").textContent = t("remote");
+  $("btn-refresh").textContent = t("refresh");
+  $("confirm-ok").textContent = t("confirm");
+  $("confirm-cancel").textContent = t("cancel");
+  $("btn-upload").textContent = "→ " + (st.lang === "en" ? "Upload" : "上传");
+  $("btn-download").textContent = "← " + (st.lang === "en" ? "Download" : "下载");
+  $("btn-cancel").textContent = t("cancel");
+  document.querySelectorAll(".all").forEach(label => {
+    label.lastChild.textContent = t("all");
+  });
+  updateButtons();
+}
+
+/* ---------------- 渲染 ---------------- */
+function joinPath(base, name) {
+  return (base.endsWith("/") ? base : base + "/") + name;
+}
+
+function formatSize(bytes) {
+  if (!bytes) return "";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) { value /= 1024; index += 1; }
+  return (index === 0 ? value : value.toFixed(1)) + " " + units[index];
+}
+
+function formatTime(seconds) {
+  if (!seconds) return "";
+  const date = new Date(seconds * 1000);
+  const now = new Date();
+  const pad = n => String(n).padStart(2, "0");
+  if (date.toDateString() === now.toDateString()) {
+    return pad(date.getHours()) + ":" + pad(date.getMinutes());
+  }
+  return (date.getMonth() + 1) + "-" + pad(date.getDate());
+}
+
+function renderPane(side) {
+  const state = st[side];
+  const box = $(side + "-list");
+  box.innerHTML = "";
+  $(side + "-path").value = state.path || "";
+  $(side + "-up").disabled = !state.parent;
+
+  if (state.error) {
+    box.appendChild(el("div", "empty error", state.error));
+    return;
+  }
+  if (!state.entries.length) {
+    box.appendChild(el("div", "empty", t("empty")));
+    return;
+  }
+  state.entries.forEach(entry => {
+    const full = joinPath(state.path, entry.name);
+    const row = el("div", "row");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.className = "cb";
+    cb.checked = st.sel[side].has(full);
+    cb.onclick = event => {
+      event.stopPropagation();
+      toggleSelect(side, full, cb.checked);
+    };
+    row.appendChild(cb);
+
+    const icon = entry.dir ? "codicon-folder"
+      : entry.link ? "codicon-file-symlink-file" : "codicon-file";
+    row.appendChild(el("span", "ico codicon " + icon));
+    row.appendChild(el("span", "name", entry.name + (entry.dir ? "/" : "")));
+    row.appendChild(el("span", "time", formatTime(entry.mtime)));
+    row.appendChild(el("span", "size", entry.dir ? "" : formatSize(entry.size)));
+
+    row.onclick = () => {
+      if (entry.dir) {
+        navigate(side, full);
+      } else {
+        cb.checked = !cb.checked;
+        toggleSelect(side, full, cb.checked);
+      }
+    };
+    box.appendChild(row);
+  });
+}
+
+function renderAll() {
+  renderPane("local");
+  renderPane("remote");
+  updateButtons();
+}
+
+/* ---------------- 选择 ---------------- */
+function toggleSelect(side, full, checked) {
+  if (checked) st.sel[side].add(full);
+  else st.sel[side].delete(full);
+  updateButtons();
+}
+
+function toggleAll(side, checked) {
+  const state = st[side];
+  state.entries.forEach(entry => {
+    const full = joinPath(state.path, entry.name);
+    if (checked) st.sel[side].add(full);
+    else st.sel[side].delete(full);
+  });
+  renderPane(side);
+  updateButtons();
+}
+
+function updateButtons() {
+  $("sel-info").textContent = t("sel", {a: st.sel.local.size, b: st.sel.remote.size});
+  $("btn-upload").disabled = st.busy || !st.sel.local.size || !st.remote.path;
+  $("btn-download").disabled = st.busy || !st.sel.remote.size || !st.local.path;
+  $("btn-cancel").disabled = !st.busy;
+}
+
+/* ---------------- 导航 ---------------- */
+function navigate(side, path) {
+  const state = st[side];
+  state.path = path;
+  state.error = "";
+  state.entries = [];
+  $(side + "-list").innerHTML = "";
+  $(side + "-list").appendChild(el("div", "empty", t("loading")));
+  post(side + "-list", {path});
+}
+
+/* ---------------- 传输 ---------------- */
+function askTransfer(direction) {
+  const sources = direction === "upload"
+    ? Array.from(st.sel.local) : Array.from(st.sel.remote);
+  const dest = direction === "upload" ? st.remote.path : st.local.path;
+  if (!sources.length || !dest) return;
+  st.pending = {direction, sources, dest};
+  $("confirm-text").textContent = t(direction === "upload" ? "up" : "down",
+    {n: sources.length, dest});
+  $("confirm").classList.remove("hidden");
+}
+
+function hideConfirm() {
+  st.pending = null;
+  $("confirm").classList.add("hidden");
+}
+
+function startTransfer() {
+  const pending = st.pending;
+  if (!pending) return;
+  hideConfirm();
+  st.busy = true;
+  updateButtons();
+  setStatus(t(pending.direction === "upload" ? "uploading" : "downloading") + "…", 0);
+  post(pending.direction, {sources: pending.sources, dest: pending.dest});
+}
+
+function setStatus(text, percent) {
+  $("status").textContent = text;
+  $("bar").style.width = Math.max(0, Math.min(100, percent)) + "%";
+}
+
+let toastTimer = null;
+function toast(message, isError) {
+  const box = $("toast");
+  box.textContent = message;
+  box.classList.toggle("err", !!isError);
+  box.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => box.classList.remove("show"), 2600);
+}
+
+/* ---------------- 事件 ---------------- */
+function onEvent(event, data) {
+  data = data || {};
+  if (event === "theme") {
+    applyTheme(data);
+  } else if (event === "init") {
+    st.host = data.host || null;
+    st.sel.local.clear();
+    st.sel.remote.clear();
+    if (!st.host) {
+      $("host-label").textContent = t("nohost");
+      $("host-dot").classList.add("off");
+      $("host-auth").textContent = "";
+      toast(data.error || t("nohost"), true);
+      return;
+    }
+    $("host-label").textContent = st.host.label;
+    $("host-dot").classList.remove("off");
+    $("host-auth").textContent = t(st.host.auth === "password" ? "password" : "key");
+    if (data.local_dir) st.local.path = data.local_dir;
+    if (data.remote_dir) st.remote.path = data.remote_dir;
+  } else if (event === "local") {
+    st.local.path = data.path || st.local.path;
+    st.local.parent = data.parent || "";
+    st.local.entries = data.entries || [];
+    st.local.error = data.error || "";
+    st.sel.local.clear();
+    renderPane("local");
+    updateButtons();
+  } else if (event === "remote") {
+    st.remote.path = data.path || st.remote.path;
+    st.remote.parent = data.parent || "";
+    st.remote.entries = data.entries || [];
+    st.remote.error = data.error || "";
+    st.sel.remote.clear();
+    renderPane("remote");
+    updateButtons();
+  } else if (event === "progress") {
+    setStatus(data.text || t("uploading") + "…", data.percent || 0);
+  } else if (event === "done") {
+    st.busy = false;
+    updateButtons();
+    if (data.canceled) {
+      setStatus(t("canceled"), 0);
+      toast(t("canceled"), false);
+    } else if (data.ok) {
+      setStatus(t(data.direction === "upload" ? "up_done" : "down_done",
+        {n: data.count || 0}), 100);
+      toast(t(data.direction === "upload" ? "up_done" : "down_done",
+        {n: data.count || 0}), false);
+      refresh();
+    } else {
+      const message = data.error || t(data.direction === "upload" ? "up_fail" : "down_fail");
+      setStatus(message, 0);
+      toast(message, true);
+    }
+  } else if (event === "error") {
+    st.busy = false;
+    updateButtons();
+    toast(data.error || "error", true);
+  }
+}
+
+function refresh() {
+  st.sel.local.clear();
+  st.sel.remote.clear();
+  updateButtons();
+  post("local-list", {path: st.local.path || "~"});
+  post("remote-list", {path: st.remote.path || "~"});
+}
+
+window.addEventListener("message", event => {
+  const msg = event.data;
+  if (!msg || msg.__scpro_event !== true) return;
+  onEvent(msg.event, msg.data);
+});
+
+/* ---------------- 绑定 ---------------- */
+$("btn-refresh").onclick = () => { post("refresh", {}); };
+$("local-up").onclick = () => { if (st.local.parent) navigate("local", st.local.parent); };
+$("remote-up").onclick = () => { if (st.remote.parent) navigate("remote", st.remote.parent); };
+$("local-path").onkeydown = event => {
+  if (event.key === "Enter") navigate("local", $("local-path").value.trim() || "~");
+  if (event.key === "Escape") $("local-path").value = st.local.path;
+};
+$("remote-path").onkeydown = event => {
+  if (event.key === "Enter") navigate("remote", $("remote-path").value.trim() || "~");
+  if (event.key === "Escape") $("remote-path").value = st.remote.path;
+};
+$("local-all").onchange = event => toggleAll("local", event.target.checked);
+$("remote-all").onchange = event => toggleAll("remote", event.target.checked);
+$("btn-upload").onclick = () => askTransfer("upload");
+$("btn-download").onclick = () => askTransfer("download");
+$("btn-cancel").onclick = () => {
+  post("cancel", {});
+  setStatus(t("canceled"), 0);
+};
+$("confirm-ok").onclick = () => startTransfer();
+$("confirm-cancel").onclick = () => hideConfirm();
+
+syncLabels();
+post("activate", {});
+</script>
+</body>
+</html>

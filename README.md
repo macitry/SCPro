@@ -50,6 +50,10 @@ ritual for every board. SCPro turns that into: **pick a host, tick projects, upl
 
 - Host list synced from `~/.ssh/config`, with ignore patterns, port overrides and live
   online/offline status
+- **Live ping latency** for the selected host in the toolbar (ICMP first, automatic
+  TCP-handshake fallback when ICMP is firewalled), colour-coded green / yellow / red;
+  click the badge to re-measure. Tune with `ping_interval_ms` (default 3000) and
+  `ping_enabled` in `settings.json`
 - Add or remove hosts from the sidebar; changes go to `~/.ssh/config` with a `.bak`
   backup and are mirrored to the project copy
 - A project library shows every project as a card grid, with search and
@@ -122,6 +126,15 @@ The bundled **mem-monitor** plugin samples cgroup v2 (`memory.current`, `memory.
 become one row), and reclaims a chosen app's page cache by writing to `memory.reclaim`
 (falls back to `pkexec` / `sudo -n`). The system-wide button runs `sync` + `drop_caches`.
 Note that page-cache reclaim does not shrink an app's heap — Electron apps need a restart for that.
+
+![File transfer plugin](docs/plugin-transfer.png)
+
+The bundled **file-transfer** plugin puts your local disk on the left and the current host on the
+right; tick items in one pane and push them to the directory open in the other. Transfers run on
+`rsync` (timestamps and permissions preserved, per-file progress), so anything can be moved in both
+directions without leaving the app. It reuses the deploy credentials — the `~/.ssh/config` alias plus
+the password from `deploy_secrets.yaml` through `sshpass`, or the key when no password is stored —
+and only asks for `rsync` on the remote side.
 
 ## Quick start
 
