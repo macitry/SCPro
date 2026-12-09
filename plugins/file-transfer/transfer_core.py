@@ -173,9 +173,81 @@ def rsync_command(host: dict, sources: list, dest: str, direction: str):
     return argv, env
 
 
-def needs_trailing_slash(argv_source: str) -> bool:
-    """上传目录时 rsync 的语义容易踩坑，面板上用来提示。"""
-    return argv_source.endswith("/")
+# ---------------------------------------------------------------- 同名检查 / 备份
+def remote_names(sources: list) -> list:
+    """本地源在远端对应的名字（basename），去重保序。"""
+    names = []
+    for item in sources:
+        name = os.path.basename(str(item).rstrip("/"))
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def conflict_check_command(dest: str, names: list) -> str:
+    """逐项判断远端是否已存在，输出 EXIST/NEW 两列。"""
+    if not names:
+        return "true"
+    listing = " ".join(shlex.quote(name) for name in names)
+    return (
+        "cd -- %s && for p in %s; do "
+        "if [ -e \"$p\" ] || [ -L \"$p\" ]; then printf 'EXIST\\t%%s\\n' \"$p\"; "
+        "else printf 'NEW\\t%%s\\n' \"$p\"; fi; done"
+        % (shell_ref(dest), listing)
+    )
+
+
+def parse_conflicts(stdout: str):
+    """返回 (已存在的名字列表, 不存在的名字列表)。"""
+    exists, fresh = [], []
+    for line in stdout.splitlines():
+        kind, _sep, name = line.partition("\t")
+        if not name:
+            continue
+        if kind == "EXIST":
+            exists.append(name)
+        elif kind == "NEW":
+            fresh.append(name)
+    return exists, fresh
+
+
+def backup_name(name: str, stamp: str) -> str:
+    return "%s.bak_%s" % (name, stamp)
+
+
+def backup_command(dest: str, names: list, stamp: str) -> str:
+    """把同名条目就地改名成 <名字>.bak_<时间戳>，输出 BAK\t原名\t备份名。"""
+    if not names:
+        return "true"
+    listing = " ".join(shlex.quote(name) for name in names)
+    base = "\"$p.bak_%s\"" % stamp
+    return (
+        "cd -- %s && for p in %s; do "
+        "if [ -e \"$p\" ] || [ -L \"$p\" ]; then "
+        "b=%s; n=1; while [ -e \"$b\" ] || [ -L \"$b\" ]; do b=\"${b}_$n\"; n=$((n+1)); done; "
+        "if mv -- \"$p\" \"$b\"; then printf 'BAK\\t%%s\\t%%s\\n' \"$p\" \"$b\"; fi; fi; done"
+        % (shell_ref(dest), listing, base)
+    )
+
+
+def parse_backups(stdout: str) -> dict:
+    """BAK\t原名\t备份名 → {原名: 备份名}。"""
+    backups = {}
+    for line in stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[0] == "BAK" and parts[1] and parts[2]:
+            backups[parts[1]] = parts[2]
+    return backups
+
+
+def restore_command(items: list) -> str:
+    """items: [(目标绝对路径, 备份绝对路径或 "")]。先删再还原，链式执行。"""
+    steps = []
+    for path, backup in items:
+        steps.append("rm -rf -- %s" % shlex.quote(path))
+        if backup:
+            steps.append("mv -- %s %s" % (shlex.quote(backup), shlex.quote(path)))
+    return " && ".join(steps) if steps else "true"
 
 
 def parse_progress(text: str):

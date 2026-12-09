@@ -127,8 +127,8 @@ window.addEventListener("message", event => {
 
 | 方向 | 名称 |
 | --- | --- |
-| 前端 → 插件 | `activate`、`refresh`、`local-list {path}`、`remote-list {path}`、`upload {sources, dest}`、`download {sources, dest}`、`cancel` |
-| 插件 → 前端 | `init`、`local`、`remote`、`progress {percent, text}`、`done {ok, direction, error, count}` |
+| 前端 → 插件 | `activate`、`refresh`、`local-list {path}`、`remote-list {path}`、`upload-check {sources, dest}`、`upload {sources, dest, backup}`、`download {sources, dest}`、`delete-uploads {paths}`、`cancel` |
+| 插件 → 前端 | `init`、`local`、`remote`、`uploads {paths, backups}`、`upload-check {dest, exists, error}`、`progress {percent, text}`、`done {ok, direction, error, count}`、`done-delete {ok, count, restored, error}` |
 
 几个实现上的点：
 
@@ -140,6 +140,16 @@ window.addEventListener("message", event => {
   `BatchMode=yes`），有密码时前置 `sshpass -e`；远端只要求有 `rsync`。
 - 所有进程都挂在插件对象下，面板关掉不会取消正在跑的传输，退出时统一 `kill`。
 - 纯函数（命令拼装、列表/进度解析）在 `transfer_core.py`，不依赖 Qt，可以单独测。
+
+### 覆盖与删除的口径
+
+上传前先跑一次 `upload-check`：逐项 `[ -e ]` 判断远端是否已有同名条目。有冲突时面板只问
+一次，确认后先把远端原件**就地改名**成 `<名字>.bak_<时间戳>`（同一目录，不另建备份目录），
+再执行 rsync；rsync 失败或被取消时自动把备份改回原名。
+
+「删自己传的」只认**本次运行**在内存里记下的路径（`(host, 远端绝对路径)`），面板上的记录外
+路径一律拒绝，所以原本就存在的文件删不掉。删除时先 `rm -rf` 上传的那份，再把 `.bak_` 备份
+`mv` 回原名——覆盖过的条目等于「撤销这次上传」。重启程序后记录清空，就不会再删任何东西。
 
 - 口径说明：缓存卡片是 `/proc/meminfo` 的 `Cached + Buffers`（含 tmpfs、映射页、内核页）；
   表格里的「可回收」是各 cgroup `file - shmem - file_mapped - file_dirty`，只算能主动回收的

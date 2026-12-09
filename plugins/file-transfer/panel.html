@@ -71,6 +71,11 @@
   .row .name { overflow: hidden; text-overflow: ellipsis; }
   .row .time { margin-left: auto; color: var(--muted); font-size: 11px; }
   .row .size { color: var(--muted); font-size: 11px; min-width: 62px; text-align: right; }
+  .row .del {
+    flex: 0 0 auto; border: 0; background: transparent; color: var(--muted);
+    padding: 0 2px; font-size: 13px; line-height: 1; opacity: .7;
+  }
+  .row .del:hover { color: var(--danger); background: transparent; opacity: 1; }
   .empty { padding: 14px; color: var(--muted); font-size: 12px; }
   .empty.error { color: var(--danger); }
 
@@ -143,6 +148,7 @@
       <span class="spacer"></span>
       <button id="btn-upload" disabled>→ 上传</button>
       <button id="btn-download" disabled>← 下载</button>
+      <button id="btn-clean" disabled>清理本次上传</button>
       <button class="danger" id="btn-cancel" disabled>取消</button>
     </div>
     <div class="status">
@@ -168,6 +174,15 @@ const TEXT = {
     up_fail: "上传失败", down_fail: "下载失败", canceled: "已取消",
     nohost: "当前没有可选 Host", badpath: "路径必须是绝对路径",
     password: "密码认证", key: "密钥认证",
+    checking: "检查远端同名条目…",
+    conflict: "远端已存在 {n} 项同名：{names}，先改名备份再上传？",
+    del_one: "删除 {path}？{restore}",
+    del_many: "删除本次上传的 {n} 项？{restore}",
+    restore_on: "原文件会从 .bak 备份还原。",
+    restore_off: "这些文件没有备份。",
+    deleting: "删除中…", deleted: "已删除 {n} 项",
+    clean: "清理本次上传", trash: "删除（本次上传）",
+    trash_restore: "删除，并把原来的文件还原回来",
   },
   en: {
     local: "Local", remote: "Remote", all: "All", refresh: "Refresh",
@@ -180,6 +195,15 @@ const TEXT = {
     up_fail: "Upload failed", down_fail: "Download failed", canceled: "Canceled",
     nohost: "No host selected", badpath: "Destination must be an absolute path",
     password: "password auth", key: "key auth",
+    checking: "Checking the host for existing items…",
+    conflict: "{n} item(s) already exist on the host: {names}. Back them up first?",
+    del_one: "Delete {path}?{restore}",
+    del_many: "Delete the {n} item(s) uploaded this run?{restore}",
+    restore_on: " The original comes back from its .bak copy.",
+    restore_off: " These files have no backup.",
+    deleting: "Deleting…", deleted: "Deleted {n} item(s)",
+    clean: "Clean uploads", trash: "Delete (uploaded this run)",
+    trash_restore: "Delete and restore the original file",
   },
 };
 
@@ -189,8 +213,12 @@ const st = {
   local: {path: "", parent: "", entries: [], error: ""},
   remote: {path: "", parent: "", entries: [], error: ""},
   sel: {local: new Set(), remote: new Set()},
+  // 本次运行上传过的远端绝对路径 -> 备份路径（"" 表示原本不存在）
+  uploads: new Map(),
   busy: false,
-  pending: null,
+  checking: false,
+  pendingUpload: null,
+  confirmFn: null,
 };
 
 const $ = id => document.getElementById(id);
@@ -306,6 +334,17 @@ function renderPane(side) {
     row.appendChild(el("span", "time", formatTime(entry.mtime)));
     row.appendChild(el("span", "size", entry.dir ? "" : formatSize(entry.size)));
 
+    if (st.uploads.has(full)) {
+      const trash = el("button", "mini del");
+      trash.appendChild(el("span", "codicon codicon-trash"));
+      trash.title = st.uploads.get(full) ? t("trash_restore") : t("trash");
+      trash.onclick = event => {
+        event.stopPropagation();
+        askDelete([full]);
+      };
+      row.appendChild(trash);
+    }
+
     row.onclick = () => {
       if (entry.dir) {
         navigate(side, full);
@@ -344,8 +383,11 @@ function toggleAll(side, checked) {
 
 function updateButtons() {
   $("sel-info").textContent = t("sel", {a: st.sel.local.size, b: st.sel.remote.size});
-  $("btn-upload").disabled = st.busy || !st.sel.local.size || !st.remote.path;
+  $("btn-upload").disabled = st.busy || st.checking || !st.sel.local.size || !st.remote.path;
   $("btn-download").disabled = st.busy || !st.sel.remote.size || !st.local.path;
+  const here = uploadsHere().length;
+  $("btn-clean").textContent = t("clean") + (here ? " (" + here + ")" : "");
+  $("btn-clean").disabled = st.busy || !here;
   $("btn-cancel").disabled = !st.busy;
 }
 
@@ -360,31 +402,80 @@ function navigate(side, path) {
   post(side + "-list", {path});
 }
 
-/* ---------------- 传输 ---------------- */
-function askTransfer(direction) {
-  const sources = direction === "upload"
-    ? Array.from(st.sel.local) : Array.from(st.sel.remote);
-  const dest = direction === "upload" ? st.remote.path : st.local.path;
-  if (!sources.length || !dest) return;
-  st.pending = {direction, sources, dest};
-  $("confirm-text").textContent = t(direction === "upload" ? "up" : "down",
-    {n: sources.length, dest});
+/* ---------------- 确认条 ---------------- */
+function showConfirm(text, action) {
+  st.confirmFn = action;
+  $("confirm-text").textContent = text;
   $("confirm").classList.remove("hidden");
 }
 
 function hideConfirm() {
-  st.pending = null;
+  st.confirmFn = null;
   $("confirm").classList.add("hidden");
 }
 
-function startTransfer() {
-  const pending = st.pending;
+function previewNames(names) {
+  const shown = names.slice(0, 4).join("、");
+  return names.length > 4 ? shown + " …" : shown;
+}
+
+/* ---------------- 传输 ---------------- */
+function askUpload() {
+  const sources = Array.from(st.sel.local);
+  const dest = st.remote.path;
+  if (!sources.length || !dest || st.busy || st.checking) return;
+  st.pendingUpload = {sources, dest};
+  st.checking = true;
+  updateButtons();
+  setStatus(t("checking"), 0);
+  // 先问一遍远端有没有同名条目，有的话由 upload-check 事件弹确认条
+  post("upload-check", {sources, dest});
+}
+
+function beginUpload(backup) {
+  const pending = st.pendingUpload;
   if (!pending) return;
-  hideConfirm();
+  st.pendingUpload = null;
+  st.checking = false;
   st.busy = true;
   updateButtons();
-  setStatus(t(pending.direction === "upload" ? "uploading" : "downloading") + "…", 0);
-  post(pending.direction, {sources: pending.sources, dest: pending.dest});
+  setStatus(t("uploading") + "…", 0);
+  post("upload", {sources: pending.sources, dest: pending.dest, backup: !!backup});
+}
+
+function askDownload() {
+  const sources = Array.from(st.sel.remote);
+  const dest = st.local.path;
+  if (!sources.length || !dest || st.busy) return;
+  showConfirm(t("down", {n: sources.length, dest}), () => {
+    st.busy = true;
+    updateButtons();
+    setStatus(t("downloading") + "…", 0);
+    post("download", {sources, dest});
+  });
+}
+
+function uploadsHere() {
+  const base = st.remote.path === "/" ? "/" : st.remote.path + "/";
+  return Array.from(st.uploads.keys()).filter(path => {
+    if (!path.startsWith(base)) return false;
+    return !path.slice(base.length).includes("/");
+  });
+}
+
+function askDelete(paths) {
+  if (!paths.length || st.busy) return;
+  const restoring = paths.filter(path => st.uploads.get(path)).length;
+  const restore = restoring ? t("restore_on") : t("restore_off");
+  const text = paths.length === 1
+    ? t("del_one", {path: paths[0], restore})
+    : t("del_many", {n: paths.length, restore});
+  showConfirm(text, () => {
+    st.busy = true;
+    updateButtons();
+    setStatus(t("deleting"), 0);
+    post("delete-uploads", {paths});
+  });
 }
 
 function setStatus(text, percent) {
@@ -443,6 +534,7 @@ function onEvent(event, data) {
     setStatus(data.text || t("uploading") + "…", data.percent || 0);
   } else if (event === "done") {
     st.busy = false;
+    st.checking = false;
     updateButtons();
     if (data.canceled) {
       setStatus(t("canceled"), 0);
@@ -457,6 +549,38 @@ function onEvent(event, data) {
       const message = data.error || t(data.direction === "upload" ? "up_fail" : "down_fail");
       setStatus(message, 0);
       toast(message, true);
+    }
+  } else if (event === "uploads") {
+    st.uploads = new Map(Object.entries(data.backups || {}));
+    renderPane("remote");
+    updateButtons();
+  } else if (event === "upload-check") {
+    st.checking = false;
+    if (data.error) {
+      st.pendingUpload = null;
+      updateButtons();
+      setStatus(data.error, 0);
+      toast(data.error, true);
+      return;
+    }
+    updateButtons();
+    if (data.exists && data.exists.length) {
+      showConfirm(t("conflict", {n: data.exists.length,
+                                 names: previewNames(data.exists)}),
+                  () => beginUpload(true));
+    } else {
+      beginUpload(false);
+    }
+  } else if (event === "done-delete") {
+    st.busy = false;
+    updateButtons();
+    if (data.ok) {
+      setStatus(t("deleted", {n: data.count}), 100);
+      toast(t("deleted", {n: data.count}), false);
+      post("remote-list", {path: st.remote.path});
+    } else {
+      setStatus(data.error, 0);
+      toast(data.error, true);
     }
   } else if (event === "error") {
     st.busy = false;
@@ -493,13 +617,18 @@ $("remote-path").onkeydown = event => {
 };
 $("local-all").onchange = event => toggleAll("local", event.target.checked);
 $("remote-all").onchange = event => toggleAll("remote", event.target.checked);
-$("btn-upload").onclick = () => askTransfer("upload");
-$("btn-download").onclick = () => askTransfer("download");
+$("btn-upload").onclick = () => askUpload();
+$("btn-download").onclick = () => askDownload();
+$("btn-clean").onclick = () => askDelete(uploadsHere());
 $("btn-cancel").onclick = () => {
   post("cancel", {});
   setStatus(t("canceled"), 0);
 };
-$("confirm-ok").onclick = () => startTransfer();
+$("confirm-ok").onclick = () => {
+  const action = st.confirmFn;
+  hideConfirm();
+  if (action) action();
+};
 $("confirm-cancel").onclick = () => hideConfirm();
 
 syncLabels();

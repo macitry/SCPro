@@ -136,6 +136,11 @@ directions without leaving the app. It reuses the deploy credentials — the `~/
 the password from `deploy_secrets.yaml` through `sshpass`, or the key when no password is stored —
 and only asks for `rsync` on the remote side.
 
+Before an upload it checks the host for same-named entries and asks once; confirming renames each
+one in place to `<name>.bak_<timestamp>` and only then uploads, so a failed transfer rolls the
+original back. Files uploaded during the current run can be deleted again — deleting restores the
+`.bak_` copy, and anything that already existed on the host before the upload is never touched.
+
 ## Quick start
 
 ```bash
