@@ -54,16 +54,23 @@ def ssh_command(host: dict, remote_cmd: str):
 
 
 # ---------------------------------------------------------------- 远端目录
+# 只认 ~、~/… 和 ~user/…，其它以 ~ 开头的怪东西一律按普通路径加引号（避免注入）
+_TILDE_RE = re.compile(r"^(~[A-Za-z0-9_.\-]*)(/.*)?$")
+
+
 def shell_ref(path: str) -> str:
     """把路径变成远端 shell 里的一个安全词。
 
-    注意 ~ 不能走 shlex.quote（引号会阻止波浪号展开），改用 "$HOME"。
+    注意 ~ 不能走 shlex.quote（引号会阻止波浪号展开）：~ 换成 "$HOME"，
+    ~user 保持原样交给 shell 展开。
     """
     path = (path or "~").strip() or "~"
-    if path == "~":
-        return '"$HOME"'
-    if path.startswith("~/"):
-        return '"$HOME"/' + shlex.quote(path[2:])
+    match = _TILDE_RE.match(path)
+    if match:
+        head = match.group(1)
+        rest = (match.group(2) or "")[1:]
+        prefix = '"$HOME"' if head == "~" else head
+        return prefix if not rest else prefix + "/" + shlex.quote(rest)
     return shlex.quote(path)
 
 
