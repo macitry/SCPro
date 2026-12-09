@@ -13,6 +13,7 @@ const state = {
   lang: "zh",
   failed: [],
   deleteRemote: false,
+  ping: {},               // {alias, ok, ms, mode, at}
 };
 
 // 项目库抽屉（右侧滑出）
@@ -47,6 +48,12 @@ const I18N = {
     "host.no_host": "没有可用 Host",
     "host.status_online": "在线", "host.status_offline": "离线",
     "host.status_unknown": "未测试",
+    "host.ping": "延迟", "host.ping_click": "点击重新测速",
+    "host.ping_ms": "%s ms", "host.ping_timeout": "超时",
+    "host.ping_idle": "延迟 —",
+    "host.ping_tip_icmp": "ICMP 往返 %s ms",
+    "host.ping_tip_tcp": "ICMP 被挡，TCP 握手 %s ms",
+    "host.ping_tip_fail": "无法连通：%s",
     "host.add": "添加 Host", "host.add_title": "添加 Host",
     "host.alias": "别名", "host.alias_ph": "例如 robot-01",
     "host.hostname": "地址", "host.hostname_ph": "IP 或主机名",
@@ -378,6 +385,12 @@ window.scproToast = function (message) {
   window.__toastTimer = setTimeout(() => { toast.className = "toast hidden"; }, 3500);
 };
 
+// 实时延迟：后端每 ping_interval_ms 推一次
+window.scproPing = function (payload) {
+  state.ping = payload || {};
+  renderPing();
+};
+
 window.scproHostKey = function (payload) {
   showConfirm(t("confirm.hostkey"),
     t("warn.hostkey", payload.alias, payload.fingerprint || t("hostkey.unknown")),
@@ -553,8 +566,53 @@ function setRunning(running) {
   render();
 }
 
+// 延迟分档：<30ms 绿，<100ms 黄，其余红；测不通显示“超时”
+function renderPing() {
+  const node = document.getElementById("host-ping");
+  const ping = state.ping || {};
+  node.className = "host-ping";
+  if (!state.currentHost) {
+    node.textContent = "—";
+    node.title = "";
+    return;
+  }
+  if (ping.pending) {
+    node.textContent = "…";
+    node.title = t("host.ping_click");
+    return;
+  }
+  if (ping.alias && ping.alias !== state.currentHost) {
+    node.textContent = "—";
+    node.title = t("host.ping_click");
+    return;
+  }
+  if (!ping.ok) {
+    if (ping.ms === undefined && !ping.error) {
+      node.textContent = "—";
+      node.title = t("host.ping_click");
+      return;
+    }
+    node.classList.add("fail");
+    node.textContent = t("host.ping_timeout");
+    node.title = t("host.ping_tip_fail", ping.error || "") + "  ·  " + t("host.ping_click");
+    return;
+  }
+  if (ping.ms === undefined) {
+    node.textContent = "—";
+    node.title = t("host.ping_click");
+    return;
+  }
+  const ms = Number(ping.ms);
+  node.textContent = t("host.ping_ms", ms < 10 ? ms.toFixed(1) : Math.round(ms));
+  node.classList.add(ms < 30 ? "good" : ms < 100 ? "fair" : "slow");
+  node.title = (ping.mode === "tcp"
+    ? t("host.ping_tip_tcp", ms.toFixed(1))
+    : t("host.ping_tip_icmp", ms.toFixed(1))) + "  ·  " + t("host.ping_click");
+}
+
 function render() {
   closeContextMenu();
+  renderPing();
   const host = state.hosts.find(h => h.alias === state.currentHost) || {};
   document.getElementById("host-name").textContent = state.currentHost || "—";
   document.getElementById("host-conn").textContent = host.user
@@ -1647,6 +1705,14 @@ function bind() {
 
   document.getElementById("btn-refresh").onclick = () => send("refresh");
   document.getElementById("btn-test").onclick = () => send("test");
+  const pingNode = document.getElementById("host-ping");
+  pingNode.onclick = () => send("ping");
+  pingNode.onkeydown = (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      send("ping");
+    }
+  };
   document.getElementById("btn-run").onclick = () => {
     if (!state.selected.size) return;
     send("preflight", {projects: [...state.selected]});

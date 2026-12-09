@@ -167,6 +167,20 @@ body.pointer-nav *:focus { outline: none; }
 .auth-key.configured { color: var(--status-online); }
 .auth-key.missing { color: var(--muted); opacity: .55; }
 .host-name { font-weight: 600; color: var(--text); }
+/* 实时延迟：颜色分档，数值等宽避免跳动 */
+.host-ping {
+  font-size: 11px; line-height: 1;
+  padding: 3px 7px; border-radius: 9px;
+  border: 1px solid transparent;
+  color: var(--muted); cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.host-ping.good { color: var(--ok); }
+.host-ping.fair { color: var(--warn); }
+.host-ping.slow,
+.host-ping.fail { color: var(--err); }
+.host-ping:hover { background: var(--hover); }
 .btn {
   background: transparent; border: 1px solid var(--border);
   padding: 4px 10px; border-radius: 3px; color: var(--text); cursor: pointer;

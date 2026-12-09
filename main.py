@@ -14,16 +14,19 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import fcntl
 import datetime
 import codecs
+import threading
+import time
 from pathlib import Path
 from urllib.parse import parse_qsl
 
-from PyQt5.QtCore import (QEvent, QPoint, QProcess, QProcessEnvironment, QRect,
-                          Qt, QTimer, QUrl)
+from PyQt5.QtCore import (QEvent, QObject, QPoint, QProcess, QProcessEnvironment,
+                          QRect, Qt, QTimer, QUrl, pyqtSignal)
 from PyQt5.QtGui import QColor, QDesktopServices, QIcon, QPalette
 from PyQt5.QtWebEngineWidgets import (QWebEnginePage, QWebEngineSettings,
                                       QWebEngineView)
@@ -67,6 +70,8 @@ def load_app_settings() -> dict:
         "selected": [],
         "workspace": [],
         "workspace_active": "",
+        "ping_enabled": True,
+        "ping_interval_ms": 3000,
     }
     try:
         data = json.loads(APP_SETTINGS.read_text(encoding="utf-8"))
@@ -252,6 +257,12 @@ def valid_remote_component(name: str) -> bool:
         and not any(ch in name for ch in ("/", "\0", "\n", "\r"))
 
 
+class PingSignals(QObject):
+    """把工作线程测出来的延迟送回 GUI 线程。"""
+
+    done = pyqtSignal(dict)
+
+
 class Bridge:
     """处理前端命令，并把结果/日志推回页面"""
 
@@ -277,6 +288,19 @@ class Bridge:
         self.stopping = False
         self.stop_reason = ""
         self.decoder = None
+        # 实时延迟：ping 进程 / TCP 回退二选一，结果同时进状态快照
+        self.ping_proc: QProcess | None = None
+        self.ping_stage = ""
+        self.ping_result: dict = {}
+        self.ping_target = ("", "", 0)
+        self.ping_signals = PingSignals()
+        self.ping_signals.done.connect(self._on_ping_result)
+        self.ping_timer = QTimer(self.window_ref)
+        self.ping_timer.setInterval(
+            max(1000, int(self.app_settings.get("ping_interval_ms", 3000))))
+        self.ping_timer.timeout.connect(self._ping_tick)
+        if bool(self.app_settings.get("ping_enabled", True)):
+            self.ping_timer.start()
         self.idle_timer = QTimer(self.window_ref)
         self.idle_timer.setSingleShot(True)
         self.idle_timer.timeout.connect(self._on_idle_timeout)
@@ -318,6 +342,7 @@ class Bridge:
             return
         for host in state.get("hosts", []):
             host["status"] = self.host_status.get(host["alias"], "unknown")
+        state["ping"] = self.ping_result
         self._js("window.scproState", state)
         if hasattr(self.window_ref, "build_tray_menu"):
             try:
@@ -357,6 +382,9 @@ class Bridge:
             self.stop()
         elif command == "test":
             self._test_connection()
+        elif command == "ping":
+            # 点延迟标签手动重测一次；已有测量在飞就等它回来
+            self._ping_tick()
         elif command == "new-project":
             self._project_data("")
         elif command == "edit-project":
@@ -418,6 +446,10 @@ class Bridge:
             self.log("[INFO] 目标 Host 已切换为 %s" % alias)
         except Exception as exc:
             self.log("[ERROR] 切换 Host 失败: %s" % exc)
+        # 换 Host 后旧延迟立刻作废，并马上测一次
+        self.ping_result = {}
+        self._js("window.scproPing", {"alias": alias, "ok": False, "pending": True})
+        QTimer.singleShot(0, self._ping_tick)
         self.push_state()
 
     def _refresh(self) -> None:
@@ -687,6 +719,97 @@ class Bridge:
 
         self.test_proc.finished.connect(done)
         self.test_proc.start(program, args)
+
+    # ---- 实时延迟 ----
+    def _ping_tick(self) -> None:
+        """每隔 ping_interval_ms 测一次当前 Host 的延迟。"""
+        if self.ping_stage or not bool(self.app_settings.get("ping_enabled", True)):
+            return
+        try:
+            state = backend.snapshot()
+        except Exception:
+            return
+        alias = str(state.get("current_host") or "")
+        info = next((h for h in state.get("hosts", []) if h["alias"] == alias), None)
+        if not alias or info is None:
+            if self.ping_result:
+                self.ping_result = {}
+                self._js("window.scproPing", {"alias": "", "ok": False, "pending": False})
+            return
+        host = str(info.get("host") or "")
+        try:
+            port = int(info.get("port") or 22)
+        except (TypeError, ValueError):
+            port = 22
+        if not host:
+            return
+        self.ping_target = (alias, host, port)
+        self.ping_stage = "icmp"
+        proc = QProcess(self.window_ref)
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+        # 用默认参数把进程本身带进回调：Bridge 不是 QObject，拿不到 sender()
+        proc.finished.connect(lambda code, status, p=proc: self._on_ping_finished(p, code, status))
+        proc.errorOccurred.connect(lambda error, p=proc: self._on_ping_failed_to_start(p, error))
+        self.ping_proc = proc
+        # -W 1：最多等 1 秒，避免卡住 3 秒的刷新节奏
+        proc.start("ping", ["-c", "1", "-W", "1", "-n", host])
+
+    def _on_ping_failed_to_start(self, proc: QProcess, _error) -> None:
+        if proc is not self.ping_proc:
+            proc.deleteLater()
+            return
+        if self.ping_stage == "icmp":
+            self._drop_ping_proc()
+            self._start_tcp_ping()
+
+    def _on_ping_finished(self, proc: QProcess, code: int, _status) -> None:
+        if proc is not self.ping_proc:
+            # 迟到的旧进程：只回收，别动当前状态
+            proc.deleteLater()
+            return
+        output = bytes(proc.readAllStandardOutput()).decode("utf-8", errors="replace")
+        self._drop_ping_proc()
+        match = re.search(r"time[=<]\s*([\d.]+)\s*ms", output)
+        if code == 0 and match:
+            self._finish_ping({"ok": True, "ms": float(match.group(1)), "mode": "icmp"})
+            return
+        # ICMP 被防火墙挡掉时退到 TCP 握手，测的仍是到目标端口的一次往返
+        self._start_tcp_ping()
+
+    def _drop_ping_proc(self) -> None:
+        proc, self.ping_proc = self.ping_proc, None
+        if proc is not None:
+            proc.deleteLater()
+
+    def _start_tcp_ping(self) -> None:
+        if self.ping_stage != "icmp":
+            return
+        self.ping_stage = "tcp"
+        alias, host, port = self.ping_target
+        threading.Thread(target=self._tcp_ping_worker, args=(alias, host, port),
+                         daemon=True).start()
+
+    def _tcp_ping_worker(self, alias: str, host: str, port: int) -> None:
+        started = time.perf_counter()
+        try:
+            with socket.create_connection((host, port), timeout=2.0):
+                elapsed = (time.perf_counter() - started) * 1000.0
+            payload = {"alias": alias, "ok": True, "ms": round(elapsed, 1), "mode": "tcp"}
+        except OSError as exc:
+            payload = {"alias": alias, "ok": False, "mode": "tcp",
+                       "error": str(exc) or exc.__class__.__name__}
+        self.ping_signals.done.emit(payload)
+
+    def _on_ping_result(self, payload: dict) -> None:
+        self._finish_ping(payload)
+
+    def _finish_ping(self, payload: dict) -> None:
+        self.ping_stage = ""
+        payload = dict(payload)
+        payload.setdefault("alias", self.ping_target[0])
+        payload["at"] = round(time.time(), 3)
+        self.ping_result = payload
+        self._js("window.scproPing", payload)
 
     def _update_host_key(self, alias: str) -> None:
         state = backend.snapshot()
